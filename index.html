@@ -68,6 +68,9 @@ tr.sel td.n{color:#b45309;font-weight:700}
 .op.off{opacity:.55}
 .op .hd{display:flex;align-items:center;gap:6px}
 .op .hd b{font-size:13px}
+.op .hd select.cyc{margin-left:0;max-width:none;width:auto;flex:0 0 auto;font-size:11px;padding:2px 2px}
+#bCycles{float:right;font-size:11px;padding:2px 8px}
+#bCycles.on{background:#f59e0b;color:#111;border-color:#f59e0b}
 .op .hd select{margin-left:auto;max-width:165px;min-width:0;font-size:12px}
 .op .st{font-size:11px;margin:3px 0 2px 22px;color:var(--mut)}
 .op .st.bad{color:var(--err)}
@@ -159,7 +162,7 @@ body.fs #center{grid-column:1;padding:8px 10px}
 <body>
 <div id="app">
 <header>
-  <h1>Quick Lathe <small>Haas SL-30</small> <span class="ver">Version 0.9</span></h1>
+  <h1>Quick Lathe <small>Haas SL-30</small> <span class="ver">Version 1.0</span></h1>
   <div class="hbtns">
     <button id="bNew">New job</button><button id="bOpen">Open…</button><button id="bSave">Save job</button>
     <span class="sep"></span>
@@ -209,7 +212,7 @@ body.fs #center{grid-column:1;padding:8px 10px}
   </section>
 
   <section class="card">
-    <h2>3 · Operations</h2>
+    <h2>3 · Operations <button id="bCycles" class="sm" title="Switch every operation between Haas canned cycles and long-hand G-code (click). You can also set each operation on its own.">Cycles: Canned</button></h2>
     <div id="opsBox"></div>
     <div class="row"><button id="bAddGroove">+ OD groove</button><button id="bAddThread">+ Thread</button></div>
   </section>
@@ -333,12 +336,12 @@ function defaultTurret() { return { n: 12, slots: ['t_thr', 't_turn', 't_grv', '
 /* ---------- job / ops defaults ---------- */
 function newOps() {
   return {
-    face:    { on: true,  tool: null, sfm: null, feed: null, dz: null, stockZ: null },
-    rough:   { on: true,  tool: null, sfm: null, feed: null, doc: null, ua: null, wa: null },
-    finish:  { on: true,  tool: null, sfm: null, feed: null },
-    bRough:  { on: true,  tool: null, sfm: null, feed: null, doc: null, ua: null, wa: null },
-    bFinish: { on: true,  tool: null, sfm: null, feed: null },
-    cutoff:  { on: false, tool: null, sfm: null, feed: null, peck: null }
+    face:    { on: true,  mode: 'canned', tool: null, sfm: null, feed: null, dz: null, stockZ: null },
+    rough:   { on: true,  mode: 'canned', tool: null, sfm: null, feed: null, doc: null, ua: null, wa: null },
+    finish:  { on: true,  mode: 'canned', tool: null, sfm: null, feed: null },
+    bRough:  { on: true,  mode: 'canned', tool: null, sfm: null, feed: null, doc: null, ua: null, wa: null },
+    bFinish: { on: true,  mode: 'canned', tool: null, sfm: null, feed: null },
+    cutoff:  { on: false, mode: 'canned', tool: null, sfm: null, feed: null, peck: null }
   };
 }
 const OPDEFS = {
@@ -349,6 +352,13 @@ const OPDEFS = {
   bFinish: { label: 'Bore finish (G70)',  type: 'bore',   fields: ['sfm', 'feed'] },
   cutoff:  { label: 'Cut-off (G75)',      type: 'cutoff', fields: ['sfm', 'feed', 'peck'] }
 };
+/* canned = Haas cycle (G71/G72/G75/G76).  manual = every move written out as G00/G01/G02/G03 (G32 for threads). */
+const isManual = o => !!o && o.mode === 'manual';
+const CYCLE = { face: 'G72', rough: 'G71', finish: 'G70', bRough: 'G71', bFinish: 'G70', cutoff: 'G75', groove: 'G75', thread: 'G76' };
+function opLabel(key, o) {
+  const base = OPDEFS[key].label.replace(/ \(G\d+\)$/, '');
+  return base + ' (' + (isManual(o) ? 'manual' : CYCLE[key]) + ')';
+}
 const FIELD_LABEL = { sfm: 'SFM', feed: 'Feed', doc: 'DOC/side', ua: 'U (dia)', wa: 'W', dz: 'Z/pass', stockZ: 'Face stock', peck: 'Peck' };
 function opDefault(key, field, tool) {
   const fin = key === 'finish' || key === 'bFinish';
@@ -480,7 +490,7 @@ function expand(pts) {
 }
 
 /* ---------- validation ---------- */
-function validateProfile(pts, side, stock) {
+function validateProfile(pts, side, stock, allowUndercut) {
   const errs = [], warns = [], tol = 1e-6;
   if (pts.length < 2) return { errs: ['needs at least 2 points.'], warns, exp: [] };
   for (let i = 1; i < pts.length; i++) if (pts[i].z > pts[i - 1].z + tol) errs.push('point ' + i + ': Z moves back toward the face. The profile has to run toward the chuck.');
@@ -493,6 +503,7 @@ function validateProfile(pts, side, stock) {
     const seg = b.t === 'L' ? [P2(a), P2(b)] : arcSample(P2(a), P2(b), b.r, b.t);
     for (let k = 1; k < seg.length; k++) {
       const dd = (seg[k].r - seg[k - 1].r) * 2;
+      if (allowUndercut) continue;
       if (side === 'od' && dd < -tol && !seen[b.src]) { seen[b.src] = 1; errs.push('near point ' + b.src + ': the diameter steps back down (an undercut). G71 cannot rough that. Cut it with a groove, or change the shape.'); break; }
       if (side === 'id' && dd > tol && !seen[b.src]) { seen[b.src] = 1; errs.push('near point ' + b.src + ': the bore gets bigger as it goes deeper. G71 cannot cut that undercut.'); break; }
     }
@@ -533,13 +544,13 @@ function grooveParams(g, tool) {
 }
 
 /* ---------- profile block emitter (G71/G70 P..Q..) ---------- */
-function profileLines(pts, side, nA, nB, endX, J) {
+function profileLines(pts, side, nA, nB, endX, J, feed) {
   const out = [], g = side === 'od' ? 'G42' : 'G41', li = J.leadIn;
   const v0 = pts[0], v1 = pts[1];
   const faceFirst = Math.abs(v1.z - v0.z) < 1e-9 && v1.t === 'L' && v1.d > v0.d + 1e-9;
   const lx = faceFirst ? Math.max(v0.d, v1.d - li) : Math.max(0, v0.d - li);
-  out.push('N' + nA + ' G00 X' + f4(lx));
-  out.push('G01 ' + g + ' Z' + f4(v0.z));
+  out.push((nA != null ? 'N' + nA + ' ' : '') + 'G00 X' + f4(lx));
+  out.push('G01 ' + g + ' Z' + f4(v0.z) + (feed != null ? ' F' + f4(feed) : ''));
   let cx = lx, cz = v0.z;
   if (!faceFirst && Math.abs(lx - v0.d) > 1e-6) { out.push('G01 X' + f4(v0.d)); cx = v0.d; }
   for (let i = 1; i < pts.length; i++) {
@@ -551,7 +562,64 @@ function profileLines(pts, side, nA, nB, endX, J) {
     } else out.push((p.t === 'CW' ? 'G02' : 'G03') + ' X' + f4(p.d) + ' Z' + f4(p.z) + ' R' + f4(p.r));
     cx = p.d; cz = p.z;
   }
-  out.push('N' + nB + ' G40 X' + f4(endX));
+  out.push((nB != null ? 'N' + nB + ' ' : '') + 'G40 X' + f4(endX));
+  return out;
+}
+
+/* ---------- manual (long-hand) roughing ----------
+   Horizontal passes, one level at a time, that follow ANY profile - undercuts, grooves and steps back down included.
+   Works in x = radius (OD) or x = -radius (bore) so one routine does both; levels always step toward lower x.      */
+function manualRough(ex, side, o) {
+  const out = [], poly = polyline(ex), sg = side === 'od' ? 1 : -1;
+  const C = poly.map(p => ({ z: p.z, x: sg * p.r }));
+  if (C.length < 2) return out;
+  const eps = 1e-7, a = o.a, W = o.W, zEnd = C[C.length - 1].z, dia = x => r4(2 * Math.abs(x));
+  let xmin = Infinity; C.forEach(p => { xmin = Math.min(xmin, p.x); }); xmin += a;
+  if (!(xmin < o.R0x - 1e-9)) return out;
+  /* z-ranges where a tool sitting at level L is clear of the (finish-allowance) contour */
+  const freeAt = L => {
+    const iv = []; let open = true, hi = Infinity;
+    const close = z => { if (open) { iv.push({ hi, lo: z }); open = false; } }, opn = z => { if (!open) { open = true; hi = z; } };
+    for (let i = 0; i < C.length - 1; i++) {
+      const p = C[i], q = C[i + 1];
+      if (Math.abs(q.z - p.z) < 1e-9) { if (Math.max(p.x, q.x) + a > L + eps) close(p.z); continue; }
+      const u0 = p.x + a - L, u1 = q.x + a - L;
+      if (u0 <= eps) opn(p.z); else close(p.z);
+      if (u0 <= eps && u1 > eps) close(p.z + (q.z - p.z) * (u0 / (u0 - u1)));
+      else if (u0 > eps && u1 <= eps) opn(p.z + (q.z - p.z) * (u0 / (u0 - u1)));
+    }
+    close(zEnd); return iv;
+  };
+  const levels = [];
+  for (let k = 1; ; k++) { const L = o.R0x - k * o.doc; if (L <= xmin + 1e-9) break; levels.push(L); }
+  levels.push(xmin);
+  const safe = o.safeDia, delta = Math.min(0.01, o.doc * 0.8);
+  let cx = safe, cz = o.zc, prev = o.R0x;
+  const G0 = (x, z) => { let s = 'G00'; if (x != null && Math.abs(x - cx) > 1e-6) { s += ' X' + f4(x); cx = x; } if (z != null && Math.abs(z - cz) > 1e-6) { s += ' Z' + f4(z); cz = z; } if (s !== 'G00') out.push(s); };
+  levels.forEach(L => {
+    const pk = freeAt(L).map(v => ({ zs: v.hi === Infinity ? o.zc : v.hi - W, ze: v.lo + W, face: v.hi === Infinity }))
+      .filter(p => p.ze < p.zs - 1e-6 && p.ze < -1e-6);
+    pk.forEach((p, j) => {
+      if (p.face) { if (Math.abs(cz - o.zc) > 1e-6) { G0(safe, null); G0(null, o.zc); } G0(dia(L), null); }
+      else { G0(safe, null); G0(null, p.zs); G0(dia(prev + 0.005), null); out.push('G01 X' + f4(dia(L)) + ' F' + f4(o.feed)); cx = dia(L); }
+      out.push('G01 Z' + f4(p.ze) + ' F' + f4(o.feed)); cz = p.ze; cx = dia(L);
+      if (j < pk.length - 1) G0(safe, null);
+      else if (p.face) { G0(dia(L + delta), null); G0(null, o.zc); }
+      else { G0(safe, null); G0(null, o.zc); }
+    });
+    prev = L;
+  });
+  G0(safe, null); G0(null, o.zc);
+  return out;
+}
+/* thread with G32: constant-area passes, plus a spring pass at full depth */
+function manualThreadLines(t, tp, startX) {
+  const out = [], N = Math.max(4, Math.min(12, Math.round(tp.K / 0.005)));
+  for (let i = 1; i <= N + 1; i++) {
+    const depth = tp.K * Math.sqrt(Math.min(i, N) / N), x = tp.ext ? r4(t.major - 2 * depth) : r4(tp.minor + 2 * depth);
+    out.push('G00 X' + f4(x)); out.push('G32 Z' + f4(t.ze) + ' F' + f4(tp.P));
+    out.push('G00 X' + f4(tp.ext ? startX : tp.xStart)); out.push('G00 Z' + f4(tp.za));
+  }
   return out;
 }
 
@@ -566,8 +634,9 @@ function generate(S) {
   const cmt = s => { if (J.comments) P('(' + s + ')'); };
 
   let odOK = false, idOK = false, ode = [], ide = [];
-  if (hasOD) { const v = validateProfile(od, 'od', J.stock); v.errs.forEach(e => errs.push('OD ' + e)); v.warns.forEach(w => warns.push('OD ' + w)); odOK = !v.errs.length; ode = v.exp; }
-  if (hasID) { const v = validateProfile(id, 'id', J.stock); v.errs.forEach(e => errs.push('Bore ' + e)); v.warns.forEach(w => warns.push('Bore ' + w)); idOK = !v.errs.length; ide = v.exp; }
+  const cannedOD = S.ops.rough.on && !isManual(S.ops.rough), cannedID = S.ops.bRough.on && !isManual(S.ops.bRough);
+  if (hasOD) { const v = validateProfile(od, 'od', J.stock, !cannedOD); v.errs.forEach(e => errs.push('OD ' + e)); v.warns.forEach(w => warns.push('OD ' + w)); odOK = !v.errs.length; ode = v.exp; }
+  if (hasID) { const v = validateProfile(id, 'id', J.stock, !cannedID); v.errs.forEach(e => errs.push('Bore ' + e)); v.warns.forEach(w => warns.push('Bore ' + w)); idOK = !v.errs.length; ide = v.exp; }
   if (!hasOD) warns.push('Draw the OD profile (2 or more points) to get G-code.');
 
   /* ---- build the ordered job list ---- */
@@ -576,11 +645,23 @@ function generate(S) {
   if (odOK) {
     if (S.ops.face.on) add('face', 'turn', S.ops.face, 'FACE');
     if (S.ops.rough.on) add('rough', 'turn', S.ops.rough, 'OD ROUGH');
-    if (S.ops.finish.on) { if (S.ops.rough.on) add('finish', 'turn', S.ops.finish, 'OD FINISH'); else warns.push('OD finish needs OD rough turned on (the profile lines live in the G71 block).'); }
+    if (S.ops.finish.on) {
+      if (isManual(S.ops.finish) || (S.ops.rough.on && isManual(S.ops.rough))) {
+        if (!isManual(S.ops.finish)) warns.push('OD finish is written long-hand because the rough is manual (G70 needs the G71 block).');
+        add('finish', 'turn', S.ops.finish, 'OD FINISH', { man: true });
+      } else if (S.ops.rough.on) add('finish', 'turn', S.ops.finish, 'OD FINISH');
+      else warns.push('OD finish needs OD rough turned on (the profile lines live in the G71 block), or switch the finish to Manual.');
+    }
   }
   if (idOK) {
     if (S.ops.bRough.on) add('bRough', 'bore', S.ops.bRough, 'BORE ROUGH');
-    if (S.ops.bFinish.on) { if (S.ops.bRough.on) add('bFinish', 'bore', S.ops.bFinish, 'BORE FINISH'); else warns.push('Bore finish needs bore rough turned on.'); }
+    if (S.ops.bFinish.on) {
+      if (isManual(S.ops.bFinish) || (S.ops.bRough.on && isManual(S.ops.bRough))) {
+        if (!isManual(S.ops.bFinish)) warns.push('Bore finish is written long-hand because the bore rough is manual.');
+        add('bFinish', 'bore', S.ops.bFinish, 'BORE FINISH', { man: true });
+      } else if (S.ops.bRough.on) add('bFinish', 'bore', S.ops.bFinish, 'BORE FINISH');
+      else warns.push('Bore finish needs bore rough turned on, or switch the finish to Manual.');
+    }
   }
   if (odOK) S.feat.grooves.forEach((g, i) => add('groove', 'groove', g, 'OD GROOVE ' + (i + 1), { g }));
   S.feat.threads.forEach((t, i) => {
@@ -637,26 +718,43 @@ function generate(S) {
     if (j.k === 'face') {
       const dz = v('dz'), sz = v('stockZ');
       css(v('sfm'), J.stock); pos(startX, sz);
-      P('G72 P1 Q10 D' + f4(dz) + ' F' + f4(v('feed')));
-      P('N1 G00 Z0.'); P('N10 G01 X-0.015');
+      if (isManual(S.ops.face)) {
+        const n = Math.max(1, Math.ceil(sz / dz - 1e-9));
+        for (let k = 1; k <= n; k++) { const zk = k === n ? 0 : r4(sz - k * dz); P('G00 Z' + f4(zk)); P('G01 X-0.015 F' + f4(v('feed'))); P('G00 Z' + f4(zk + 0.01)); P('G00 X' + f4(startX)); }
+      } else {
+        P('G72 P1 Q10 D' + f4(dz) + ' F' + f4(v('feed')));
+        P('N1 G00 Z0.'); P('N10 G01 X-0.015');
+      }
       P('G00 X' + f4(startX) + ' Z' + f4(zc)); cur.x = startX; cur.z = zc;
     } else if (j.k === 'rough') {
       css(v('sfm'), J.stock); pos(startX, zc);
-      P('G71 P103 Q104 D' + f4(v('doc')) + ' U' + f4(v('ua')) + ' W' + f4(v('wa')) + ' F' + f4(v('feed')));
-      profileLines(ode, 'od', 103, 104, startX, J).forEach(P);
-      cur.x = startX; cur.z = null;
+      if (isManual(S.ops.rough)) {
+        manualRough(ode, 'od', { R0x: J.stock / 2, doc: v('doc'), a: Math.abs(v('ua')) / 2, W: Math.abs(v('wa')), feed: v('feed'), safeDia: startX, zc }).forEach(P);
+        cur.x = startX; cur.z = zc;
+      } else {
+        P('G71 P103 Q104 D' + f4(v('doc')) + ' U' + f4(v('ua')) + ' W' + f4(v('wa')) + ' F' + f4(v('feed')));
+        profileLines(ode, 'od', 103, 104, startX, J).forEach(P);
+        cur.x = startX; cur.z = null;
+      }
     } else if (j.k === 'finish') {
       css(v('sfm'), J.stock); pos(startX, zc);
-      P('G70 P103 Q104 F' + f4(v('feed')));
+      if (j.man) profileLines(ode, 'od', null, null, startX, J, v('feed')).forEach(P);
+      else P('G70 P103 Q104 F' + f4(v('feed')));
       cur.x = startX; cur.z = null;
     } else if (j.k === 'bRough') {
       css(v('sfm'), Math.max(J.pilot, 0.5)); borePos();
-      P('G71 P203 Q204 D' + f4(v('doc')) + ' U' + f4(-Math.abs(v('ua'))) + ' W' + f4(v('wa')) + ' F' + f4(v('feed')));
-      profileLines(ide, 'id', 203, 204, boreX, J).forEach(P);
-      P('G00 Z' + f4(zc)); cur.x = boreX; cur.z = zc;
+      if (isManual(S.ops.bRough)) {
+        manualRough(ide, 'id', { R0x: -(J.pilot || 0.5) / 2, doc: v('doc'), a: Math.abs(v('ua')) / 2, W: Math.abs(v('wa')), feed: v('feed'), safeDia: boreX, zc }).forEach(P);
+      } else {
+        P('G71 P203 Q204 D' + f4(v('doc')) + ' U' + f4(-Math.abs(v('ua'))) + ' W' + f4(v('wa')) + ' F' + f4(v('feed')));
+        profileLines(ide, 'id', 203, 204, boreX, J).forEach(P);
+        P('G00 Z' + f4(zc));
+      }
+      cur.x = boreX; cur.z = zc;
     } else if (j.k === 'bFinish') {
       css(v('sfm'), Math.max(J.pilot, 0.5)); borePos();
-      P('G70 P203 Q204 F' + f4(v('feed')));
+      if (j.man) profileLines(ide, 'id', null, null, boreX, J, v('feed')).forEach(P);
+      else P('G70 P203 Q204 F' + f4(v('feed')));
       P('G00 Z' + f4(zc)); cur.x = boreX; cur.z = zc;
     } else if (j.k === 'groove') {
       const g = j.g, gp = grooveParams(g, tool), poly = polyline(ode);
@@ -668,7 +766,14 @@ function generate(S) {
       const gx = r4(topR * 2 + 0.05), multi = Math.abs(gp.zc0 - gp.zc1) > 1e-6;
       css(gp.sfm, topR * 2); pos(startX, gp.zc0);
       P('G00 X' + f4(gx));
-      P('G75 X' + f4(g.dia) + (multi ? ' Z' + f4(gp.zc1) : '') + ' I' + f4(gp.peck) + (multi ? ' K' + f4(gp.step) : '') + ' D0.01 F' + f4(gp.feed));
+      if (isManual(g)) {
+        const zs = [gp.zc0]; if (multi) { for (let z = gp.zc0 - gp.step; z > gp.zc1 + 1e-6; z -= gp.step) zs.push(r4(z)); zs.push(gp.zc1); }
+        zs.forEach(zz => {
+          P('G00 Z' + f4(zz));
+          for (let x = gx; x > g.dia + 1e-9;) { x = Math.max(g.dia, r4(x - gp.peck)); P('G01 X' + f4(x) + ' F' + f4(gp.feed)); if (x > g.dia + 1e-9) { P('G00 X' + f4(r4(x + 0.02))); P('G00 X' + f4(r4(x + 0.005))); } }
+          P('G00 X' + f4(gx));
+        });
+      } else P('G75 X' + f4(g.dia) + (multi ? ' Z' + f4(gp.zc1) : '') + ' I' + f4(gp.peck) + (multi ? ' K' + f4(gp.step) : '') + ' D0.01 F' + f4(gp.feed));
       P('G00 X' + f4(startX)); cur.x = startX; cur.z = null;
     } else if (j.k === 'thread') {
       const t = j.t;
@@ -682,14 +787,17 @@ function generate(S) {
       P('G97 S' + dn(tp.rpm) + ' M03'); cur.spin = true; cur.g96 = false;
       pos(startX, tp.za);
       P('G00 X' + f4(tp.xStart));
-      P('G76 X' + f4(tp.xEnd) + ' Z' + f4(t.ze) + ' K' + f4(tp.K) + ' D' + f4(tp.D) + ' F' + f4(tp.P));
+      if (isManual(t)) manualThreadLines(t, tp, startX).forEach(P);
+      else P('G76 X' + f4(tp.xEnd) + ' Z' + f4(t.ze) + ' K' + f4(tp.K) + ' D' + f4(tp.D) + ' F' + f4(tp.P));
       P('G00 X' + f4(startX)); cur.x = startX; cur.z = null;
     } else if (j.k === 'cutoff') {
       const zEnd = od[od.length - 1].z, w = tool.width || 0;
       if (!(w > 0)) { errs.push('CUT-OFF: the cut-off tool needs an insert width in the library.'); continue; }
       const zcut = (tool.ref || 'R') === 'R' ? zEnd : zEnd - w;
       css(v('sfm'), J.stock); pos(startX, zcut);
-      P('G75 X-0.02 I' + f4(v('peck')) + ' D0.01 F' + f4(v('feed')));
+      if (isManual(S.ops.cutoff)) {
+        for (let x = startX; x > -0.02 + 1e-9;) { x = Math.max(-0.02, r4(x - v('peck'))); P('G01 X' + f4(x) + ' F' + f4(v('feed'))); if (x > -0.02 + 1e-9) { P('G00 X' + f4(r4(x + 0.02))); P('G00 X' + f4(r4(x + 0.005))); } }
+      } else P('G75 X-0.02 I' + f4(v('peck')) + ' D0.01 F' + f4(v('feed')));
       P('G00 X' + f4(startX)); cur.x = startX; cur.z = null;
     }
   }
@@ -871,7 +979,7 @@ function toolStatus(r) { return r.err ? `<div class="st bad">⚠ ${esc(r.err.cha
 function opCard(key) {
   const d = OPDEFS[key], o = S.ops[key], r = resolveTool(S, o, d.type);
   const flds = d.fields.map(f => `<label class="fld">${FIELD_LABEL[f]}<input data-op="${key}" data-f="${f}" value="${o[f] != null ? dn(o[f]) : ''}" placeholder="${r.tool ? dn(opDefault(key, f, r.tool)) : ''}"></label>`).join('');
-  return `<div class="op ${o.on ? '' : 'off'}"><div class="hd"><input type="checkbox" data-op="${key}" data-f="on"${o.on ? ' checked' : ''}><b>${d.label}</b><select data-op="${key}" data-f="tool">${toolOptions(d.type, o.tool)}</select></div>${toolStatus(r)}<div class="flds">${flds}</div></div>`;
+  return `<div class="op ${o.on ? '' : 'off'}"><div class="hd"><input type="checkbox" data-op="${key}" data-f="on"${o.on ? ' checked' : ''}><b>${opLabel(key, o)}</b><select class="cyc" title="Canned = Haas cycle (short program). Manual = every move written out, so any shape can be cut." data-op="${key}" data-f="mode"><option value="canned"${isManual(o) ? '' : ' selected'}>Canned</option><option value="manual"${isManual(o) ? ' selected' : ''}>Manual</option></select><select data-op="${key}" data-f="tool">${toolOptions(d.type, o.tool)}</select></div>${toolStatus(r)}<div class="flds">${flds}</div></div>`;
 }
 function featCard(kind, g, i) {
   const isG = kind === 'grooves', type = isG ? 'groove' : (g.side === 'id' ? 'ithread' : 'thread');
@@ -885,7 +993,16 @@ function featCard(kind, g, i) {
   const flds = F.map(([f, lab, neg]) => `<label class="fld">${lab}<input data-feat="${kind}" data-i="${i}" data-f="${f}" value="${g[f] != null ? dn(neg ? -g[f] : g[f]) : ''}" placeholder="${ph(f)}"></label>`).join('');
   const side = isG ? '' : `<select data-feat="${kind}" data-i="${i}" data-f="side" style="font-size:12px"><option value="od"${g.side !== 'id' ? ' selected' : ''}>OD thread</option><option value="id"${g.side === 'id' ? ' selected' : ''}>ID thread</option></select>`;
   const seg = isG ? '' : `<button class="sm" data-act="seg" data-i="${i}" title="Fill Ø and Z from the selected segment on the drawing">Use selected segment</button>`;
-  return `<div class="op"><div class="hd"><b>${isG ? 'OD groove ' : 'Thread '}${i + 1}</b>${side}<select data-feat="${kind}" data-i="${i}" data-f="tool">${toolOptions(type, g.tool)}</select><button class="sm dng" data-act="del" data-kind="${kind}" data-i="${i}">✕</button></div>${toolStatus(r)}<div class="flds th">${flds}</div>${seg ? `<div style="margin:5px 0 0 22px">${seg}</div>` : ''}</div>`;
+  return `<div class="op"><div class="hd"><b>${isG ? 'OD groove ' : 'Thread '}${i + 1}</b><select class="cyc" title="Canned = Haas cycle (short program). Manual = every move written out, so any shape can be cut." data-feat="${kind}" data-i="${i}" data-f="mode"><option value="canned"${isManual(g) ? '' : ' selected'}>Canned</option><option value="manual"${isManual(g) ? ' selected' : ''}>Manual</option></select>${side}<select data-feat="${kind}" data-i="${i}" data-f="tool">${toolOptions(type, g.tool)}</select><button class="sm dng" data-act="del" data-kind="${kind}" data-i="${i}">✕</button></div>${toolStatus(r)}<div class="flds th">${flds}</div>${seg ? `<div style="margin:5px 0 0 22px">${seg}</div>` : ''}</div>`;
+}
+function allCycleObjs() {
+  const a = Object.keys(S.ops).filter(k => S.ops[k].on).map(k => S.ops[k]);
+  return a.concat(S.feat.grooves, S.feat.threads);
+}
+function updCycleBtn() {
+  const a = allCycleObjs(), m = a.filter(isManual).length, b = $('#bCycles'); if (!b) return;
+  b.textContent = 'Cycles: ' + (!a.length || m === 0 ? 'Canned' : m === a.length ? 'Manual' : 'Mixed');
+  b.classList.toggle('on', m > 0);
 }
 function renderOps() {
   let h = '';
@@ -895,7 +1012,7 @@ function renderOps() {
   S.feat.grooves.forEach((g, i) => { h += featCard('grooves', g, i); });
   S.feat.threads.forEach((t, i) => { h += featCard('threads', t, i); });
   if (S.od.length >= 2) h += opCard('cutoff');
-  $('#opsBox').innerHTML = h;
+  $('#opsBox').innerHTML = h; updCycleBtn();
 }
 const opsBox = $('#opsBox');
 opsBox.addEventListener('change', e => {
@@ -904,6 +1021,7 @@ opsBox.addEventListener('change', e => {
     const o = S.ops[t.dataset.op]; pushHist();
     if (f === 'on') { o.on = t.checked; changed(true); return; }
     if (f === 'tool') { o.tool = t.value || null; changed(true); return; }
+    if (f === 'mode') { o.mode = t.value; changed(true); return; }
     const s = t.value.trim();
     if (!s) o[f] = null; else { const v = parseDim(s); if (!isFinite(v)) { t.value = o[f] != null ? dn(o[f]) : ''; return; } o[f] = v; }
     changed(false); return;
@@ -912,11 +1030,18 @@ opsBox.addEventListener('change', e => {
     const arr = S.feat[t.dataset.feat], g = arr[+t.dataset.i]; if (!g) return; pushHist();
     if (f === 'side') { g.side = t.value; g.tool = null; changed(true); return; }
     if (f === 'tool') { g.tool = t.value || null; changed(true); return; }
+    if (f === 'mode') { g.mode = t.value; changed(true); return; }
     const def = (t.dataset.feat === 'grooves' ? GFIELDS : TFIELDS).find(x => x[0] === f), s = t.value.trim();
     if (!s) { if (def[3]) g[f] = null; else t.value = dn(def[2] ? -g[f] : g[f]); }
     else { const v = parseDim(s); if (!isFinite(v)) t.value = g[f] != null ? dn(def[2] ? -g[f] : g[f]) : ''; else g[f] = def[2] ? -Math.abs(v) : v; }
     changed(false);
   }
+});
+$('#bCycles').addEventListener('click', e => {
+  e.stopPropagation(); pushHist();
+  const a = Object.keys(S.ops).map(k => S.ops[k]).concat(S.feat.grooves, S.feat.threads), m = allCycleObjs().filter(isManual).length;
+  const to = m === 0 ? 'manual' : 'canned';
+  a.forEach(o => { o.mode = to; }); changed(true);
 });
 opsBox.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
