@@ -10,3 +10,5 @@ Draw a half-profile of a turned part, give diameters off the spindle centerline,
 - Starts from the origin (Z0 on the centerline); save and open jobs as files
 
 **v1.0:** each operation (and a master "Cycles" button) can be Canned (Haas G71/G72/G75/G76) or Manual (long-hand G00/G01/G02/G03 and G32), so undercuts and other shapes canned cycles can't do can still be cut.
+
+**v1.1:** true arc segments (right-click a line > Make arc). Draw ball ends and other round shapes; written as G02/G03. Undercut shapes like a ball behind a neck use Manual rough.
