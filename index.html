@@ -162,7 +162,7 @@ body.fs #center{grid-column:1;padding:8px 10px}
 <body>
 <div id="app">
 <header>
-  <h1>Quick Lathe <small>Haas SL-30</small> <span class="ver">Version 1.2</span></h1>
+  <h1>Quick Lathe <small>Haas SL-30</small> <span class="ver">Version 1.3</span></h1>
   <div class="hbtns">
     <button id="bNew">New job</button><button id="bOpen">Open…</button><button id="bSave">Save job</button>
     <span class="sep"></span>
@@ -465,6 +465,17 @@ function rangeMinR(poly, zlo, zhi) {
 function arcDirFor(a, b, side) {
   const dz = b.z - a.z, out = Math.abs(dz) > 1e-9 ? dz < 0 : (b.d - a.d) > 0;
   return (side === 'in' ? !out : out) ? 'CCW' : 'CW';
+}
+/* highest point of an arc (the "top centre"). If the arc never rises above its ends, its middle point is used. */
+function arcApex(p0, p1, R, dir) {
+  const c = arcCenter(p0, p1, R, dir); if (!c) return null;
+  const a0 = Math.atan2(p0.r - c.r, p0.z - c.z), a1 = Math.atan2(p1.r - c.r, p1.z - c.z);
+  let da = a1 - a0; if (dir === 'CW') { while (da > 1e-9) da -= 2 * Math.PI; } else { while (da < -1e-9) da += 2 * Math.PI; }
+  let t;
+  if (dir === 'CW') { let u = a0 - Math.PI / 2; u = ((u % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI); t = u / -da; }
+  else { let u = Math.PI / 2 - a0; u = ((u % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI); t = u / da; }
+  if (t > 1e-6 && t < 1 - 1e-6) return { z: c.z, r: c.r + R, top: true, c };
+  const m = a0 + da / 2; return { z: c.z + R * Math.cos(m), r: c.r + R * Math.sin(m), top: false, c };
 }
 function arcEndTangent(p0, p1, R, dir) {             // unit travel direction at the END of an arc
   const c = arcCenter(p0, p1, R, dir); if (!c) return null;
@@ -1355,6 +1366,18 @@ function draw() {
       g.strokeStyle = '#0d9488'; g.lineWidth = 1; g.beginPath(); g.moveTo(SX(mid.z), SY(mid.r)); g.lineTo(spot.x, spot.y); g.stroke();
       const pb = pill(g, spot.x, spot.y, atext, { bg: '#f0fdfa', bd: '#0d9488', fg: '#134e4a' });
       ui.pills.push({ x: pb.x, y: pb.y, w: pb.w, h: pb.h, val: r4(sa.r), arc: ii, apply: v => { if (v > 0) { arr[ii].ar = Math.abs(v); arr[ii].at = ''; if (!arr[ii].ad) arr[ii].ad = 'out'; } } });
+      /* the dot at the top centre of the arc, with its own Ø and Z to dimension to */
+      const ap = arcApex(a0, b0, sa.r, sa.t);
+      if (ap) {
+        const ax = SX(ap.z), ay = SY(ap.r);
+        g.beginPath(); g.arc(ax, ay, 4.5, 0, 7); g.fillStyle = '#0d9488'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke();
+        const dtxt = 'Ø' + dn(r4(ap.r * 2)), ztxt = 'Z' + dn(r4(-ap.z)), dsp = freeSpot(g, ax, ay, 0, -1, dtxt, [20, 40, 64]);
+        const pd = pill(g, dsp.x, dsp.y, dtxt, { bg: '#f0fdfa', bd: '#0d9488', fg: '#134e4a' });
+        ui.pills.push({ x: pd.x, y: pd.y, w: pd.w, h: pd.h, val: r4(ap.r * 2), ro: !ap.top, apply: v => setApexDim(arr, ii, 'd', v) });
+        const zsp = freeSpot(g, ax, ay, 0.8, -0.6, ztxt, [40, 64, 90]);
+        const pz = pill(g, zsp.x, zsp.y, ztxt, { bg: '#f0fdfa', bd: '#0d9488', fg: '#134e4a' });
+        ui.pills.push({ x: pz.x, y: pz.y, w: pz.w, h: pz.h, val: r4(-ap.z), ro: !(b.at === 'axis'), apply: v => setApexDim(arr, ii, 'z', v) });
+      }
     }
     for (let i = 1; i < activePts.length - 1; i++) {
       const c = activePts[i]; if (!(c.cn && c.cs > 0)) continue;
@@ -1415,7 +1438,7 @@ function hitVertex(x, y, R) {
 }
 function pt(e) { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
 function closeEditor(ok) { const ed = $('#ed'), p = ui.editing; if (!p) return; ui.editing = null; ed.hidden = true; if (!ok) return; const v = parseDim(ed.value); if (!isFinite(v)) return; pushHist(); p.apply(v); changed(true); }
-function openEditor(p) { const ed = $('#ed'); ui.editing = p; ed.hidden = false; ed.style.left = Math.max(2, p.x - 46) + 'px'; ed.style.top = Math.max(2, p.y - 13) + 'px'; ed.value = dn(p.val); ed.focus(); ed.select(); }
+function openEditor(p) { if (p.ro) return; const ed = $('#ed'); ui.editing = p; ed.hidden = false; ed.style.left = Math.max(2, p.x - 46) + 'px'; ed.style.top = Math.max(2, p.y - 13) + 'px'; ed.value = dn(p.val); ed.focus(); ed.select(); }
 $('#ed').addEventListener('keydown', e => { if (e.key === 'Enter') closeEditor(true); else if (e.key === 'Escape') closeEditor(false); });
 $('#ed').addEventListener('blur', () => closeEditor(true));
 
@@ -1542,6 +1565,25 @@ function setCorner(i, kind) {
   pushHist(); p.cn = kind; p.cs = size; ui.sel = i; changed(true);
   const pl = ui.pills.find(q => q.corner === i);
   if (pl) openEditor(pl);
+}
+/* edit the dimension of an arc's top-centre dot: Ø = how tall the arc stands, Z = where it peaks (balls only) */
+function setApexDim(pts, i, which, v) {
+  const a = pts[i - 1], b = pts[i], sa = resolveArcs(pts)[i]; if (!sa || !(v > 0)) return;
+  const A = P2(a), B = P2(b);
+  if (b.at === 'axis' && A.r < 1e-6) {                  /* a ball: keep it a true ball, slide its end to stay on the new circle */
+    const R = which === 'd' ? v / 2 : v + a.z;
+    if (!(R > B.r + 1e-6)) { toast('That ball is too small to reach the end point (needs more than R' + dn(r4(B.r)) + ').'); return; }
+    const zc = a.z - R, oldZ = b.z, nz = r4(zc - Math.sqrt(R * R - B.r * B.r));
+    const dz = r4(nz - oldZ); for (let j = i; j < pts.length; j++) pts[j].z = r4(pts[j].z + dz);   /* the rest of the part slides along with the ball */
+    return;
+  }
+  if (which === 'z') return;
+  const dirOut = arcDirFor(a, b, 'out') === sa.t, L = Math.hypot(B.z - A.z, B.r - A.r), want = v / 2;
+  const topOf = R => { const ap = arcApex(A, B, R, sa.t); return ap ? ap.r : 0; };
+  let lo = L / 2, hi = 1e5;                             /* top rises as R falls: find R whose peak is the typed height */
+  if (!(want <= topOf(lo) + 1e-9) || !(want >= Math.max(A.r, B.r) - 1e-9)) { toast('The arc cannot peak at Ø' + dn(v) + ' between those two points (limit Ø' + dn(r4(topOf(lo) * 2)) + ').'); return; }
+  for (let n = 0; n < 80; n++) { const m = (lo + hi) / 2; if (topOf(m) > want) lo = m; else hi = m; }
+  b.ar = r4((lo + hi) / 2); b.at = ''; b.ad = dirOut ? 'out' : 'in';
 }
 function setArc(k, mode) {
   const pts = prof(), a = pts[k - 1], b = pts[k], L = Math.hypot(b.z - a.z, (b.d - a.d) / 2), cur = resolveArcs(pts)[k];

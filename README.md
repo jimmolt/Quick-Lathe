@@ -14,3 +14,5 @@ Draw a half-profile of a turned part, give diameters off the spindle centerline,
 **v1.1:** true arc segments (right-click a line > Make arc). Draw ball ends and other round shapes; written as G02/G03. Undercut shapes like a ball behind a neck use Manual rough.
 
 **v1.2:** Arc tool (button next to Draw points): each point makes a tangent arc; the first arc from the centerline is a ball. Right-click a segment for tangent-to-previous, tangent-to-next, ball arc, or a typed radius.
+
+**v1.3:** every arc gets a dot at its top centre with Ø and Z pills to dimension to (balls resize and slide the rest of the part).
